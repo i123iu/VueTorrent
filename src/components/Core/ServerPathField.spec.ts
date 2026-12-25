@@ -1,4 +1,4 @@
-import { mount, VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { nextTick } from 'vue'
@@ -145,9 +145,7 @@ describe('ServerPathField.vue', () => {
     const item = [...document.body.querySelectorAll('.v-list-item')].find(el => el.textContent?.trim() === '/home/user')
     item!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     // deliberately not advancing fake timers here -- selection must not wait for the debounce
-    await nextTick()
-    await nextTick()
-    await nextTick()
+    await flushPromises()
 
     expect(getDirectoryContent).toHaveBeenCalledTimes(2)
     expect(listItemTexts()).toContain('/home/user/docs')
@@ -181,9 +179,7 @@ describe('ServerPathField.vue', () => {
     mountField(PathSelectionMode.DIRECTORY, '/home/user')
     textInput().element.focus()
     // deliberately not advancing fake timers -- focus must not wait for the debounce
-    await nextTick()
-    await nextTick()
-    await nextTick()
+    await flushPromises()
 
     expect(getDirectoryContent).toHaveBeenCalledWith('/home/', DirectoryContentMode.ONLY_DIRECTORIES)
     // only `/home/user` matches the filter against the current (unchanged) text -- same as

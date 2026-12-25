@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import { ServerDirectoryFetcher } from './ServerDirectoryFetcher'
 import { useServerPathConfig } from './ServerPathConfig'
 import { PathNavigationDirection, PathSelectionMode } from '@/constants/vuetorrent'
-import { driveRoot, nearestDirectory, stripTrailingSeparator, withTrailingSeparator } from '@/helpers'
+import { basename, driveRoot, nearestDirectory, stripTrailingSeparator, withTrailingSeparator } from '@/helpers'
 
 export function useServerPathVisualBrowserNavigation(
   initialPath: string | undefined,
@@ -79,7 +79,7 @@ export function useServerPathVisualBrowserNavigation(
 
 export function useServerPathVisualBrowser(initialPath: string | undefined, fetcher: ServerDirectoryFetcher) {
   const { separator, defaultRoot } = useServerPathConfig()
-  const { entries, isLoading, error, load } = fetcher
+  const { entries, isLoading, error, load, loadDirectoryOrParent } = fetcher
   const {
     currentPath,
     canNavigate,
@@ -90,12 +90,21 @@ export function useServerPathVisualBrowser(initialPath: string | undefined, fetc
   // Navigate when user types a new path (a new directory).
   const debouncedNavigateToAndLoad = useDebounceFn(navigateToAndLoad, 500)
 
+  /** Whether it is still unknown which directory to start in. */
+  const isResolving = ref(false)
+
+  // Navigating overrides a pending resolution of the initial directory.
+  function loadCurrentPath() {
+    isResolving.value = false
+    void load(currentPath.value)
+  }
+
   function navigateToAndLoad(path: string) {
-    if (navigateToStack(path)) void load(currentPath.value)
+    if (navigateToStack(path)) loadCurrentPath()
   }
 
   function navigateAndLoad(direction: PathNavigationDirection) {
-    if (navigateStack(direction)) void load(currentPath.value)
+    if (navigateStack(direction)) loadCurrentPath()
   }
 
   /** The path in the top navigation bar. */
@@ -126,9 +135,25 @@ export function useServerPathVisualBrowser(initialPath: string | undefined, fetc
     else debouncedNavigateToAndLoad.cancel()
   })
 
-  void load(currentPath.value)
+  // An initial path like `/home/user` may be a directory to open, rather than an entry to select in `/home/`.
+  async function loadInitialDirectory() {
+    const name = basename(initialPath)
+    const isProbeable = !!initialPath && /[/\\]/.test(initialPath) && !!name && name !== '.' && name !== '..'
+    if (fetcher.selectionMode === PathSelectionMode.FILE || !isProbeable) return load(currentPath.value)
+
+    isResolving.value = true
+    const loadedPath = await loadDirectoryOrParent(withTrailingSeparator(initialPath, separator.value))
+    if (loadedPath) {
+      currentPath.value = loadedPath
+      syncTypedPath()
+    }
+    isResolving.value = false
+  }
+
+  void loadInitialDirectory()
 
   return {
+    isResolving,
     currentPath,
     entries,
     isLoading,

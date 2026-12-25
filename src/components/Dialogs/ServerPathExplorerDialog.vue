@@ -28,7 +28,10 @@ const fetcher = useServerDirectoryFetcher(
   () => appStore.usesQbit52
 )
 const textBrowser = useServerPathTextBrowser(fetcher)
-const { currentPath, entries, isLoading, error, canNavigate, navigateTo, navigate, typedPath, submitTypedPath, separator } = useServerPathVisualBrowser(props.initialPath, fetcher)
+const { currentPath, entries, isLoading, isResolving, error, canNavigate, navigateTo, navigate, typedPath, submitTypedPath, separator } = useServerPathVisualBrowser(
+  props.initialPath,
+  fetcher
+)
 
 const typedPathInput = ref<InstanceType<typeof ServerPathFieldInput>>()
 
@@ -79,7 +82,7 @@ function pathForEntry(entry: FsEntry | null): string {
 }
 
 const pathToSubmit = computed(() => pathForEntry(selectedEntry.value))
-const confirmDisabled = computed(() => pathToSubmit.value === '')
+const confirmDisabled = computed(() => isResolving.value || pathToSubmit.value === '')
 
 function confirm() {
   emit('confirm', pathToSubmit.value)
@@ -182,6 +185,7 @@ const errorMessageKey = computed(() => {
             :title="t('dialogs.serverPathExplorer.typedPath')"
             :history-items="historyItems"
             :browser="textBrowser"
+            :disabled="isResolving"
             @keydown="onTypedPathKeydown"
             @select="onPathConfirmed" />
           <v-btn icon="mdi-close" :title="t('common.close')" @click="isOpened = false" />

@@ -394,6 +394,74 @@ describe('composables/useServerPathVisualBrowser', () => {
     expect(entries.value).toEqual([{ name: 'data', type: 'dir' }])
   })
 
+  describe('initial path without a trailing separator', () => {
+    test('opens it when it is a directory, without a history entry', async () => {
+      getDirectoryContent.mockImplementation(dirPath => Promise.resolve([`${dirPath}child`]))
+
+      const { currentPath, typedPath, entries, isResolving, canNavigate } = useBrowser('/dir')
+      expect(isResolving.value).toBe(true)
+      await vi.waitFor(() => expect(isResolving.value).toBe(false))
+
+      expect(currentPath.value).toBe('/dir/')
+      expect(typedPath.value).toBe('/dir/')
+      expect(entries.value).toEqual([{ name: 'child', type: 'dir' }])
+      expect(canNavigate(PathNavigationDirection.BACK)).toBe(false)
+    })
+
+    test.each([PathSelectionMode.DIRECTORY, PathSelectionMode.ANY])('stays in the parent when it cannot be listed (%s)', async mode => {
+      getDirectoryContent.mockImplementation(dirPath => Promise.resolve(dirPath === '/' ? ['/other'] : null))
+
+      const { currentPath, entries, error, isResolving } = useBrowser('/file', mode)
+      await vi.waitFor(() => expect(isResolving.value).toBe(false))
+
+      expect(currentPath.value).toBe('/')
+      expect(entries.value).toContainEqual({ name: 'other', type: 'dir' })
+      expect(error.value).toBeNull()
+    })
+
+    test('waits for the path itself even when the parent responds first', async () => {
+      let resolveDir!: (value: string[]) => void
+      getDirectoryContent.mockImplementation(dirPath => (dirPath === '/' ? Promise.resolve(['/dir']) : new Promise(resolve => (resolveDir = resolve))))
+
+      const { currentPath, entries, isLoading, isResolving } = useBrowser('/dir')
+      await new Promise(resolve => setTimeout(resolve))
+
+      expect(entries.value).toEqual([])
+      expect(isLoading.value).toBe(true)
+
+      resolveDir([])
+      await vi.waitFor(() => expect(isResolving.value).toBe(false))
+      expect(currentPath.value).toBe('/dir/')
+    })
+
+    test('navigating while resolving overrides it', async () => {
+      let resolveDir!: (value: string[]) => void
+      getDirectoryContent.mockImplementation(dirPath => (dirPath === '/' ? Promise.resolve(['/dir']) : new Promise(resolve => (resolveDir = resolve))))
+
+      const { currentPath, entries, isResolving, navigate } = useBrowser('/dir')
+      navigate(PathNavigationDirection.UP)
+
+      expect(isResolving.value).toBe(false)
+      resolveDir([])
+      await new Promise(resolve => setTimeout(resolve))
+
+      expect(currentPath.value).toBe('/')
+      expect(entries.value).toEqual([{ name: 'dir', type: 'dir' }])
+    })
+
+    test.each([
+      ['/dir', PathSelectionMode.FILE],
+      ['/dir/', PathSelectionMode.DIRECTORY],
+      ['/home/..', PathSelectionMode.DIRECTORY],
+      ['dir', PathSelectionMode.DIRECTORY],
+    ])('only loads one directory for %s (%s)', (initialPath, mode) => {
+      const { isResolving } = useBrowser(initialPath, mode)
+
+      expect(isResolving.value).toBe(false)
+      expect(new Set(getDirectoryContent.mock.calls.map(([dirPath]) => dirPath)).size).toBe(1)
+    })
+  })
+
   describe('default root path by server platform', () => {
     test('defaults to / when the server platform is not windows', async () => {
       getDirectoryContent.mockResolvedValueOnce(['/home'])

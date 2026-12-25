@@ -1,7 +1,7 @@
 import { MaybeRefOrGetter, Ref, ref, toValue } from 'vue'
 import { DirectoryContentMode } from '@/constants/qbit'
 import { PathSelectionMode } from '@/constants/vuetorrent'
-import { basename } from '@/helpers'
+import { basename, nearestDirectory, stripTrailingSeparator } from '@/helpers'
 import qbit from '@/services/qbit'
 import { useAppStore } from '@/stores'
 import { FsObject } from '@/types/qbit/models'
@@ -61,6 +61,11 @@ export interface ServerDirectoryFetcher {
   isLoading: Ref<boolean>
   error: Ref<ServerDirectoryFetcherError | null>
   load: (path: string) => Promise<void>
+  /**
+   * Loads `directoryPath`, or its parent if it isn't a listable directory. Both are fetched in parallel.
+   * @returns the loaded path, `undefined` if superseded by a newer request.
+   */
+  loadDirectoryOrParent: (directoryPath: string) => Promise<string | undefined>
   reset: () => void
 }
 
@@ -74,13 +79,23 @@ export function useServerDirectoryFetcher(selectionMode: MaybeRefOrGetter<PathSe
 
   async function load(newPath: string) {
     if (newPath === path.value && !error.value) return
-    path.value = newPath
+    await fetchInto(newPath)
+  }
+
+  function loadDirectoryOrParent(directoryPath: string) {
+    return fetchInto(directoryPath, nearestDirectory(stripTrailingSeparator(directoryPath)))
+  }
+
+  async function fetchInto(newPath: string, newPathFallback?: string) {
+    // Left unset until it's known which path wins, so that load() isn't skipped meanwhile.
+    path.value = newPathFallback === undefined ? newPath : undefined
     entries.value = []
 
     if (!appStore.usesQbit5) {
+      path.value = newPathFallback ?? newPath
       entries.value = []
       error.value = 'unsupported-version'
-      return
+      return path.value
     }
 
     // For out-of-order responses.
@@ -94,9 +109,14 @@ export function useServerDirectoryFetcher(selectionMode: MaybeRefOrGetter<PathSe
     try {
       // Selecting a file still requires browsing through directories to reach it.
       const mode = toValue(selectionMode) === PathSelectionMode.DIRECTORY ? DirectoryContentMode.ONLY_DIRECTORIES : DirectoryContentMode.ALL
-      const result = await fetchDirectoryContent(newPath, mode, toValue(withMetadata))
+
+      function fetchPath(dirPath: string) {
+        return fetchDirectoryContent(dirPath, mode, toValue(withMetadata))
+      }
+      const { loadedPath, result } = await fetchFirstListable(fetchPath, newPath, newPathFallback)
       if (!isCurrent()) return
 
+      path.value = loadedPath
       if (result === null) {
         entries.value = []
         error.value = 'not-found'
@@ -106,12 +126,15 @@ export function useServerDirectoryFetcher(selectionMode: MaybeRefOrGetter<PathSe
     } catch (err) {
       if (isCurrent()) {
         console.warn('Failed to fetch directory content:', err)
+        path.value = newPathFallback ?? newPath
         entries.value = []
         error.value = 'unknown'
       }
     } finally {
       if (isCurrent()) isLoading.value = false
     }
+
+    if (isCurrent()) return path.value
   }
 
   function reset() {
@@ -131,8 +154,25 @@ export function useServerDirectoryFetcher(selectionMode: MaybeRefOrGetter<PathSe
     isLoading,
     error,
     load,
+    loadDirectoryOrParent,
     reset,
   }
+}
+
+/** Fetches `newPath`, using `newPathFallback` (fetched in parallel) if the former can't be listed. */
+async function fetchFirstListable(fetchPath: (dirPath: string) => Promise<FsEntry[] | null>, newPath: string, newPathFallback?: string) {
+  if (newPathFallback === undefined) return { loadedPath: newPath, result: await fetchPath(newPath) }
+
+  const request = fetchPath(newPath).catch(() => null)
+  const fallbackRequest = fetchPath(newPathFallback)
+  // Stays unawaited if the fallback isn't needed.
+  fallbackRequest.catch(() => {})
+
+  const result = await request
+  if (result !== null) return { loadedPath: newPath, result }
+
+  const resultFallback = await fallbackRequest
+  return { loadedPath: newPathFallback, result: resultFallback }
 }
 
 function synthesizeEntries(paths: string[] | null, type: FsEntry['type']): FsEntry[] | null {
